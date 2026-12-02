@@ -48,6 +48,29 @@ def kitchen_prep_wave():
             wave[dish] = wave.get(dish, 0) + tok["group_size"]
     return wave
 
+def mark_dish_sold_out(dish_name, sold_out=True):
+    for m in state["menu"]:
+        if m["name"] == dish_name:
+            m["available"] = not sold_out
+
+
+def add_or_update_dish(name, price):
+    name = name.strip()
+    if not name:
+        return
+    for m in state["menu"]:
+        if m["name"].lower() == name.lower():
+            m["price"] = price
+            m["available"] = True
+            return
+    state["menu"].append({
+        "name": name,
+        "price": price,
+        "rating": 4.5,
+        "ratings_count": 1,
+        "available": True,
+    })
+
 
 
 def assign_table(token_id, group_size):
@@ -228,6 +251,31 @@ def render_html(message=""):
     </div>
   </div>
 
+  <div class="card">
+      <h2>3. Canteen Worker Controls</h2>
+      <form method="POST" action="/worker/toggle_dish">
+        <select name="dish">
+          {"".join(f'<option value="{m["name"]}">{m["name"]} ({"Available" if m.get("available", True) else "SOLD OUT"})</option>' for m in state["menu"])}
+        </select>
+        <select name="status">
+          <option value="sold_out">Mark Sold Out</option>
+          <option value="available">Mark Available</option>
+        </select>
+        <button type="submit" class="secondary">Update Dish</button>
+      </form>
+      <hr>
+      <form method="POST" action="/worker/dish_price">
+        <input name="dish_name" placeholder="Dish name (e.g. Idli Vada)" required>
+        <input type="number" name="price" placeholder="Price ₹" min="1" value="40" style="width:85px" required>
+        <button type="submit" class="secondary">Save Dish & Price</button>
+      </form>
+      <hr>
+      <form method="POST" action="/worker/capacity">
+        <label>Total Plates: <input type="number" name="total_plates" value="{state['total_plates']}" min="10" style="width:80px"></label>
+        <button type="submit" class="secondary">Update Cap</button>
+      </form>
+    </div>
+
   <h2>3. Live Token Queue (Priority First)</h2>
   <table>
     <tr>
@@ -330,6 +378,23 @@ class CanteenHandler(BaseHTTPRequestHandler):
                     m["ratings_count"] += 1
                     m["rating"] = round(total_score / m["ratings_count"], 1)
                     msg = f"Updated {dish} rating to {m['rating']}★."
+
+        elif self.path == "/worker/toggle_dish":
+            dish = form.get("dish")
+            sold_out = form.get("status") == "sold_out"
+            mark_dish_sold_out(dish, sold_out)
+            msg = f"{dish} marked as {'SOLD OUT' if sold_out else 'AVAILABLE'}."
+
+        elif self.path == "/worker/dish_price":
+            dish_name = form.get("dish_name", "")
+            price = max(1, int(form.get("price", 40)))
+            add_or_update_dish(dish_name, price)
+            msg = f"Saved '{dish_name.strip()}' at ₹{price}."
+
+        elif self.path == "/worker/capacity":
+            new_cap = max(state["safety_buffer"], int(form.get("total_plates", state["total_plates"])))
+            state["total_plates"] = new_cap
+            msg = f"Updated session total plates to {new_cap} (Safe cap: {safe_limit()})."            
 
         self._send_html(render_html(msg))
 
