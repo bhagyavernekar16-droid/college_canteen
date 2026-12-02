@@ -39,6 +39,16 @@ def active_booked_count():
 def remaining_safe_slots():
     return max(0, safe_limit() - active_booked_count())
 
+def kitchen_prep_wave():
+    # Counts exact plates needed for active BOOKED orders (fresh wave, zero guesswork)
+    wave = {}
+    for tok in state["tokens"]:
+        if tok["status"] == "BOOKED":
+            dish = tok["dish"]
+            wave[dish] = wave.get(dish, 0) + tok["group_size"]
+    return wave
+
+
 
 def assign_table(token_id, group_size):
     # Prefer a table with exact remaining fit first, then any table with enough space
@@ -104,6 +114,13 @@ def render_html(message=""):
             f"</tr>"
         )
 
+    wave = kitchen_prep_wave()
+    wave_cards = "".join(
+        f"<div class='card small' style='border-left: 4px solid #f59e0b;'>"
+        f"<b>{dish}</b><br><span style='font-size:20px'>{qty}</span> fresh plate(s) to cook</div>"
+        for dish, qty in wave.items()
+    ) or "<div class='card small'>No pending wave — kitchen has zero idle prep!</div>"    
+
     expired_list = [t["id"] for t in state["tokens"] if t["status"] == "EXPIRED"]
     expired_text = ", ".join(expired_list) if expired_list else "None"
 
@@ -156,6 +173,9 @@ def render_html(message=""):
     <div class="card"><b>Active Seats Booked</b><br><span style="font-size:22px">{active_booked_count()}</span></div>
     <div class="card"><b>Remaining Safe Slots</b><br><span style="font-size:22px">{remaining_safe_slots()}</span></div>
   </div>
+
+  <h2>Live Kitchen Prep Wave (Cook Exact Fresh Demand)</h2>
+  <div class="grid">{wave_cards}</div>
 
   <div class="grid">
     <div class="card">
