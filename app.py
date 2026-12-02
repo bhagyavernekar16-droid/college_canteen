@@ -1,6 +1,6 @@
 import json
 from http.server import BaseHTTPRequestHandler, HTTPServer
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlparse
 
 # --- 1. CANTEEN STATE (In-Memory Prototype Data) ---
 state = {
@@ -112,17 +112,22 @@ def ordered_call_queue():
 
 
 # --- 2. HTML INTERFACE ---
-def render_html(message=""):
+def render_html(message="",role="student"):
     queue_rows = ""
     for tok in ordered_call_queue():
         badge = "PRIORITY" if tok["priority"] != "NORMAL" else "REGULAR"
-        arrived_btn = (
-            f'<form method="POST" action="/arrive" style="display:inline;">'
-            f'<input type="hidden" name="token_id" value="{tok["id"]}">'
-            f'<button type="submit">Mark Arrived</button></form>'
-            if tok["status"] == "BOOKED"
-            else "Seated / Ready"
+        if role=="worker":
+            arrived_btn = (
+                f'<form method="POST" action="/arrive" style="display:inline;">'
+                f'<input type="hidden" name="token_id" value="{tok["id"]}">'
+                f'<button type="submit">Mark Arrived</button></form>'
+                if tok["status"] == "BOOKED"
+                else "Seated / seated"
         )
+        else:
+            arrived_btn = "Ready/In progress" if tok["status"] == "BOOKED" else "Seated / seated" 
+
+
         queue_rows += (
             f"<tr>"
             f"<td><b>{tok['id']}</b></td>"
@@ -150,9 +155,11 @@ def render_html(message=""):
     menu_options = "".join(
         f'<option value="{m["name"]}">{m["name"]} — ₹{m["price"]} ({m["rating"]}★)</option>'
         for m in state["menu"]
+        if m.get("available", True)
     )
 
     menu_rows = "".join(
+        f"<tr><td>{m['name']}{' (SOLD OUT)' if not m.get('available', True) else ''}</td>"
         f"<tr><td>{m['name']}</td><td>₹{m['price']}</td><td>{m['rating']}★ ({m['ratings_count']})</td></tr>"
         for m in sorted(state["menu"], key=lambda x: x["rating"], reverse=True)
     )
@@ -164,6 +171,103 @@ def render_html(message=""):
     )
 
     banner = f"<div class='banner'>{message}</div>" if message else ""
+    
+    # Role switcher links for student vs worker interface
+    role_switcher = f"""
+      <div style="margin: 10px 0 14px;">
+        <a href="/?role=student" style="padding:7px 14px; border-radius:5px; text-decoration:none; font-weight:bold; background:{'#2563eb' if role == 'student' else '#e5e7eb'}; color:{'#fff' if role == 'student' else '#1f2937'};">Student Interface</a>
+        <a href="/?role=worker" style="padding:7px 14px; border-radius:5px; text-decoration:none; font-weight:bold; background:{'#2563eb' if role == 'worker' else '#e5e7eb'}; color:{'#fff' if role == 'worker' else '#1f2937'};">Canteen Worker Interface</a>
+      </div>
+    """
+
+    student_section = f"""
+      <div class="grid">
+        <div class="card">
+          <h2>1. Book Token & Pre-Order</h2>
+          <form method="POST" action="/book?role=student">
+            <input name="name" placeholder="Student / Guest Name" required><br>
+            <select name="dish">{menu_options}</select><br>
+            <label>Group Size: <input type="number" name="group_size" value="1" min="1" max="4" style="width:60px"></label>
+            <label>Priority:
+              <select name="priority">
+                <option value="NORMAL">Normal</option>
+                <option value="SENIOR_50+">Senior (50+)</option>
+                <option value="MEDICAL">Medical / Unwell</option>
+              </select>
+            </label><br>
+            <label>Payment:
+              <select name="payment">
+                <option value="PREPAID">Pre-Paid (Fast Lane)</option>
+                <option value="COUNTER">Pay at Counter</option>
+              </select>
+            </label><br>
+            <button type="submit">Generate Token</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>2. Rate a Dish</h2>
+          <form method="POST" action="/rate?role=student">
+            <select name="dish">{menu_options}</select>
+            <select name="stars">
+              <option value="5">5★</option>
+              <option value="4">4★</option>
+              <option value="3">3★</option>
+              <option value="2">2★</option>
+              <option value="1">1★</option>
+            </select>
+            <button type="submit" class="secondary">Submit Rating</button>
+          </form>
+        </div>
+      </div>
+    """
+
+    worker_section = f"""
+      <h2>Live Kitchen Prep Wave (Cook Exact Fresh Demand)</h2>
+      <div class="grid">{wave_cards}</div>
+
+      <div class="grid">
+        <div class="card">
+          <h2>1. Time & Expiry Controls</h2>
+          <form method="POST" action="/advance?role=worker" style="display:inline;">
+            <input type="hidden" name="minutes" value="10">
+            <button type="submit" class="secondary">+10 Min</button>
+          </form>
+          <form method="POST" action="/advance?role=worker" style="display:inline;">
+            <input type="hidden" name="minutes" value="40">
+            <button type="submit" class="secondary">+40 Min (Test Expiry)</button>
+          </form>
+          <p style="margin-top:10px;"><b>Expired / Reclaimed Tokens:</b> {expired_text}</p>
+        </div>
+
+        <div class="card">
+          <h2>2. Menu & Capacity Controls</h2>
+          <form method="POST" action="/worker/toggle_dish?role=worker">
+            <select name="dish">
+              {"".join(f'<option value="{m["name"]}">{m["name"]} ({"Available" if m.get("available", True) else "SOLD OUT"})</option>' for m in state["menu"])}
+            </select>
+            <select name="status">
+              <option value="sold_out">Mark Sold Out</option>
+              <option value="available">Mark Available</option>
+            </select>
+            <button type="submit" class="secondary">Update Dish</button>
+          </form>
+          <hr>
+          <form method="POST" action="/worker/dish_price?role=worker">
+            <input name="dish_name" placeholder="Dish name (e.g. Idli Vada)" required>
+            <input type="number" name="price" placeholder="Price ₹" min="1" value="40" style="width:85px" required>
+            <button type="submit" class="secondary">Save Dish & Price</button>
+          </form>
+          <hr>
+          <form method="POST" action="/worker/capacity?role=worker">
+            <label>Total Plates: <input type="number" name="total_plates" value="{state['total_plates']}" min="10" style="width:80px"></label>
+            <button type="submit" class="secondary">Update Cap</button>
+          </form>
+        </div>
+      </div>
+    """
+
+    active_role_block = student_section if role == "student" else worker_section
 
     return f"""<!DOCTYPE html>
 <html>
@@ -189,7 +293,7 @@ def render_html(message=""):
   <h1>Smart Campus Canteen — Hackathon Prototype</h1>
   <p><b>Session:</b> {state["session"]} | <b>Elapsed Time:</b> {state["current_minute"]} min (Expiry at {state["expiry_minutes"]} min)</p>
   {banner}
-
+  {role_switcher}
   <div class="grid">
     <div class="card"><b>Total Plates</b><br><span style="font-size:22px">{state["total_plates"]}</span></div>
     <div class="card"><b>Safe Bookable Cap</b><br><span style="font-size:22px">{safe_limit()}</span> <small>(Buffer: {state["safety_buffer"]})</small></div>
@@ -313,7 +417,13 @@ class CanteenHandler(BaseHTTPRequestHandler):
         return {k: v[0] for k, v in parse_qs(body).items()}
 
     def do_GET(self):
-        if self.path == "/api/state":
+        parsed = urlparse(self.path)  # >>> ADD THIS <<<
+        role = parse_qs(parsed.query).get("role", ["student"])[0]  # >>> ADD THIS <<<
+        if role not in ("student", "worker"):  # >>> ADD THIS <<<
+            role = "student"
+
+            
+        if parsed.path == "/api/state":
             payload = json.dumps(state, indent=2).encode("utf-8")
             self.send_response(200)
             self.send_header("Content-Type", "application/json")
@@ -321,13 +431,19 @@ class CanteenHandler(BaseHTTPRequestHandler):
             self.end_headers()
             self.wfile.write(payload)
             return
-        self._send_html(render_html())
+        self._send_html(render_html(role=role))
 
     def do_POST(self):
+        parsed = urlparse(self.path)  
+        default_role = "worker" if parsed.path.startswith("/worker") or parsed.path in ("/arrive", "/advance") else "student"  
+        role = parse_qs(parsed.query).get("role", [default_role])[0]  
+        if role not in ("student", "worker"):  
+            role = default_role
+
         form = self._read_form()
         msg = ""
 
-        if self.path == "/book":
+        if parsed.path == "/book":
             name = form.get("name", "Student").strip() or "Student"
             group_size = max(1, min(4, int(form.get("group_size", 1))))
             priority = form.get("priority", "NORMAL")
@@ -354,14 +470,14 @@ class CanteenHandler(BaseHTTPRequestHandler):
                 state["next_token_num"] += 1
                 msg = f"Issued {tok_id} for {name} (Group: {group_size}, Table: {table_id or 'Waitlist'})."
 
-        elif self.path == "/arrive":
+        elif parsed.path == "/arrive":
             tok_id = form.get("token_id")
             for tok in state["tokens"]:
                 if tok["id"] == tok_id and tok["status"] == "BOOKED":
                     tok["status"] = "ARRIVED"
                     msg = f"{tok_id} marked as ARRIVED in canteen."
 
-        elif self.path == "/advance":
+        elif parsed.path == "/advance":
             mins = int(form.get("minutes", 10))
             state["current_minute"] += mins
             expired = expire_old_tokens()
@@ -369,7 +485,7 @@ class CanteenHandler(BaseHTTPRequestHandler):
             if expired:
                 msg += f" Expired & freed slots for: {', '.join(expired)}."
 
-        elif self.path == "/rate":
+        elif parsed.path == "/rate":
             dish = form.get("dish")
             stars = int(form.get("stars", 5))
             for m in state["menu"]:
@@ -379,24 +495,24 @@ class CanteenHandler(BaseHTTPRequestHandler):
                     m["rating"] = round(total_score / m["ratings_count"], 1)
                     msg = f"Updated {dish} rating to {m['rating']}★."
 
-        elif self.path == "/worker/toggle_dish":
+        elif parsed.path == "/worker/toggle_dish":
             dish = form.get("dish")
             sold_out = form.get("status") == "sold_out"
             mark_dish_sold_out(dish, sold_out)
             msg = f"{dish} marked as {'SOLD OUT' if sold_out else 'AVAILABLE'}."
 
-        elif self.path == "/worker/dish_price":
+        elif parsed.path == "/worker/dish_price":
             dish_name = form.get("dish_name", "")
             price = max(1, int(form.get("price", 40)))
             add_or_update_dish(dish_name, price)
             msg = f"Saved '{dish_name.strip()}' at ₹{price}."
 
-        elif self.path == "/worker/capacity":
+        elif parsed.path == "/worker/capacity":
             new_cap = max(state["safety_buffer"], int(form.get("total_plates", state["total_plates"])))
             state["total_plates"] = new_cap
             msg = f"Updated session total plates to {new_cap} (Safe cap: {safe_limit()})."            
 
-        self._send_html(render_html(msg))
+        self._send_html(render_html(msg, role=role))
 
     def log_message(self, format, *args):
         return  # Keep terminal clean during live demos
